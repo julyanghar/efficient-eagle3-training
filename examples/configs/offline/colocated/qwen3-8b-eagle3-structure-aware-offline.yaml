@@ -1,0 +1,98 @@
+# EAGLE-3 drafter training with structure-aware execution (C1 + C2 + C3).
+#
+# Same model and data layout as qwen3-8b-eagle3-offline.yaml. The training
+# recipe and every execution flag below are the ones used for the end-to-end
+# results in the top-level README (one RTX 6000 Ada 48 GB, batch 1, TTT 7,
+# warm start from Tengyunw/qwen3_8b_eagle3, one epoch).
+#
+# Prepare offline target features first with scripts/prepare_hidden_states.py
+# and point data.hidden_states_path / model.vocab_mapping_path at its output.
+
+model:
+  target_model_path: Qwen/Qwen3-8B
+  draft_model_config: configs/qwen3-8b-eagle3.json
+  # Weights-only warm start; remove this line to train from scratch.
+  draft_checkpoint_path: Tengyunw/qwen3_8b_eagle3
+  target_backend: sglang
+  embedding_key: model.embed_tokens.weight
+  # The warm-start checkpoint carries its own d2t/t2d vocabulary mapping, and
+  # a vocab_mapping_path is loaded after it (overwriting it). Keep this unset
+  # when warm-starting, otherwise the warm-started LM-head rows are re-indexed.
+  # When training from scratch, point it at the mapping written by
+  # scripts/prepare_hidden_states.py:
+  # vocab_mapping_path: ./cache/vocab_mapping/qwen3-8b-eagle3.pt
+  torch_dtype: bfloat16
+
+data:
+  hidden_states_path: ./cache/hidden_states/qwen3-8b-sharegpt
+  max_length: 4096
+  chat_template: qwen
+  cache_dir: ./cache
+  dataloader_num_workers: 4
+
+training:
+  strategy: eagle3
+  num_epochs: 1
+  batch_size: 1              # the structure-aware path requires batch size 1
+  accumulation_steps: 1
+  learning_rate: 2.0e-5
+  lr_scheduler: cosine
+  warmup_ratio: 0.05
+  max_grad_norm: 0.5
+  ttt_length: 7
+  attention_backend: fa      # required by eagle3_attention_mode=fused_eager
+  save_interval: 0
+  log_interval: 50
+  dist_timeout: 30
+  seed: 0
+
+  # Loss-end trimming: output head, teacher probabilities and loss only at
+  # supervised positions (prerequisite for C1).
+  trim_loss_positions: true
+
+  # C1: loss-reachable recurrent execution. TTT steps >= 2 run only the rows
+  # that can still reach a supervised loss; TTT step 1 keeps full-length K/V
+  # but runs q / attention / o_proj / MLP only on those rows.
+  trim_backbone_rows: true
+  trim_backbone_step0: true
+  trim_backbone_kernel: flex
+  trim_backbone_rows_max_density: 1.0   # always trim (as in the README runs)
+
+  # C2: fused public/private attention for the retained queries.
+  eagle3_attention_mode: fused_eager
+
+  # C3: token-side Q/K/V partial computed once per source position.
+  static_token_qkv: true
+
+  # Runtime options used in the README runs.
+  eagle3_empty_cache: false
+  eagle3_metric_row_chunk: 256
+  eagle3_mlp_recompute_activation: true
+  optimizer_fused: true
+  optimizer_eager_state: true
+  optimizer_low_memory_grad_norm: true
+  fsdp_sharding: NONE        # single GPU: train the bare module
+
+  # Memory-saving options used in the README results: return zero loss for
+  # samples with no reachable supervised position, and recompute the MLP and
+  # the output head/loss in backward for steps with >= 2048 rows. Removing
+  # these six lines trades ~3% shorter epochs for higher peak memory.
+  eagle3_v5_zero_shortcut: true
+  eagle3_v5_mlp_checkpoint: true
+  eagle3_v5_mlp_checkpoint_min_rows: 2048
+  eagle3_v5_mlp_checkpoint_min_fraction: 0.5
+  eagle3_v5_head_loss_checkpoint: true
+  eagle3_v5_head_loss_checkpoint_min_rows: 2048
+
+  compile_recompile_limit: 64
+  compile_accumulated_recompile_limit: 256
+  compile_fail_on_recompile_limit_hit: true
+
+run_id: qwen3-8b-eagle3-structure-aware-offline
+output_dir: ./outputs/qwen3-8b-eagle3-structure-aware-offline
+
+deployment:
+  mode: local_colocated
+  trainer:
+    nnodes: 1
+    nproc_per_node: 1

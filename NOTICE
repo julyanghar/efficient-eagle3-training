@@ -1,0 +1,19 @@
+This repository is derived from SpecForge
+(https://github.com/sgl-project/SpecForge), commit
+de0ea2f5de78e306e916bd58162932a2ea1dcc77, which is released under the MIT
+License (Copyright (c) 2025 sgl-project; see LICENSE).
+
+Changes relative to that commit (41 files, about 6.9k added lines) add
+structure-aware execution for EAGLE-3 drafter training:
+
+- loss-reachable recurrent execution (row trimming of TTT steps, including
+  TTT step 1 with full-length K/V), with sdpa, FlexAttention and USP paths;
+- fused public/private attention for the retained queries
+  (specforge/modeling/draft/*attention*.py, eager_fused_attention.py);
+- shared token-side Q/K/V projection reuse (static_token_qkv);
+- related runtime and memory options, configuration fields
+  (specforge/config/schema.py), tests, an example recipe
+  (examples/configs/offline/colocated/qwen3-8b-eagle3-structure-aware-offline.yaml)
+  and the figures under docs/figures/.
+
+The original SpecForge README is kept as README.specforge.md.
